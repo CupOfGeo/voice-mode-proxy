@@ -3,7 +3,7 @@
  * shut up. Kept apart from the reducer so the reducer stays pure. Returns a note for the
  * transcript when something worth showing happened.
  */
-import { hear, isSpeaking, playCue, stopSpeaking } from "./audio/player";
+import { hear, hearClip, isSpeaking, playCue, stopSpeaking } from "./audio/player";
 import type { ServerMessage } from "./protocol";
 import type { State } from "./reducer";
 
@@ -16,6 +16,9 @@ export function effects(msg: ServerMessage, state: State): string | undefined {
     }
     case "speak":
       hear(msg.text, msg.tts);
+      return;
+    case "clip":
+      hearClip(msg.media, msg.tts);
       return;
     case "tool":
       if (!msg.replay && msg.spoken) hear(msg.spoken, msg.tts);

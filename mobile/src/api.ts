@@ -26,6 +26,11 @@ export async function pair(code: string, name: string): Promise<{ token: string;
   return { token: body.token, name: body.name ?? name };
 }
 
+/** Where a file from `vmp send` lives, with the header that fetches it. */
+export async function mediaSource(media: string): Promise<{ uri: string; headers: Record<string, string> }> {
+  return { uri: `${await getServerUrl()}/media/${media}`, headers: await authHeaders() };
+}
+
 export async function sessionLink(sessionId: string): Promise<string> {
   return `${await getServerUrl()}/s/${sessionId}`;
 }

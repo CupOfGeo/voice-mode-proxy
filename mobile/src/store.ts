@@ -11,6 +11,7 @@ interface Store extends State {
   answered: (requestId: string, allow: boolean) => void;
   setVoice: (on: boolean) => void;
   setBargeIn: (on: boolean) => void;
+  setPhoneStt: (on: boolean) => void;
   setMic: (on: boolean) => void;
 }
 
@@ -29,6 +30,7 @@ export const useStore = create<Store>((set, get) => ({
     set({ voiceOn });
   },
   setBargeIn: (bargeIn) => set({ bargeIn }),
+  setPhoneStt: (phoneStt) => set({ phoneStt }),
   setMic: (micOn) => set({ micOn, speech: micOn && get().speech }),
 }));
 

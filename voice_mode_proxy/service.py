@@ -149,17 +149,14 @@ def stop() -> int:
     return 0
 
 
-def _inside_job() -> bool:
-    """True when this process descends from the launchd job, e.g. a voice session's agent ran `vmp restart`.
-    launchd sets XPC_SERVICE_NAME to the job's label and every child inherits it."""
-    return os.environ.get("XPC_SERVICE_NAME") == LABEL
-
-
 def restart() -> int:
     """Stop, rewrite the plist from the current environment, start. Sessions on the phone resume."""
-    # bootout kills everything in the job, so a restart run from inside it would die before
-    # start(). Rerun it in its own session (out of the job's process group) and return.
-    if not os.environ.pop("_VMP_DETACHED", None) and _inside_job():
+    # A voice session's agent may be what runs this, and stopping the server ends that agent and
+    # whatever it started, so a restart left in the foreground can die before start() (2026-10-31:
+    # stopped, never came back). Always rerun it in its own session and return. Errors land in
+    # the log.
+    if not os.environ.pop("_VMP_DETACHED", None):
+        LOG.parent.mkdir(parents=True, exist_ok=True)  # a first run on a fresh clone has no logs/
         with LOG.open("a") as log:
             subprocess.Popen(
                 [sys.executable, "-m", "voice_mode_proxy.cli", "restart"],

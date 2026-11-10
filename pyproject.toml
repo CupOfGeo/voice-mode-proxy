@@ -1,6 +1,6 @@
 [project]
 name = "voice-mode-proxy"
-version = "0.2.0"
+version = "0.3.0"
 description = "A voice layer in front of Claude Code: speak from a phone, hear short spoken replies"
 readme = "README.md"
 license = "MIT"
@@ -8,11 +8,16 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "claude-agent-sdk>=0.2.152",
+    "en-core-web-sm",
     "fastapi>=0.141.1",
     "kokoro-onnx>=0.6.1",
+    "misaki>=0.9.4",
     "mlx-whisper>=0.4.3",
+    "num2words>=0.5.14",
     "pydantic-settings>=2.15.0",
     "silero-vad>=6.2.1",
+    "soundfile>=0.14.0",
+    "spacy>=3.8,<3.9",
     "uvicorn[standard]>=0.52.4",
     "websockets>=17.1",
 ]
@@ -37,3 +42,6 @@ target-version = "py311"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }

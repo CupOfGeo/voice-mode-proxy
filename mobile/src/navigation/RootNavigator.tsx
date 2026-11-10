@@ -27,7 +27,7 @@ export default function RootNavigator({ initialRoute }: { initialRoute: keyof Ro
       <Stack.Screen name="Voice" component={VoiceScreen} options={{ title: "Voice Mode Proxy" }} />
       <Stack.Screen name="Sessions" component={SessionsScreen} options={{ title: "Sessions" }} />
       <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: "Settings" }} />
-      <Stack.Screen name="Prompt" component={PromptScreen} options={{ title: "Voice prompt" }} />
+      <Stack.Screen name="Prompt" component={PromptScreen} options={{ title: "Your notes for Claude" }} />
     </Stack.Navigator>
   );
 }

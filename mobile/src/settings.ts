@@ -15,6 +15,8 @@ const SERVER_URL_KEY = "server_url";
 const DEMO_KEY = "demo_mode";
 const TOKEN_KEY = "vmp_token";
 const ENV_SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL ?? "";
+// Dev builds only: scripts/sim-test.sh pairs with its throwaway server and passes the token in.
+const DEV_TOKEN: string | null = (__DEV__ && process.env.EXPO_PUBLIC_DEV_TOKEN) || null;
 
 export async function getServerUrl(): Promise<string> {
   const stored = await AsyncStorage.getItem(SERVER_URL_KEY);
@@ -39,7 +41,7 @@ export async function setDemoMode(on: boolean): Promise<void> {
 let tokenCache: string | null | undefined; // the socket reconnects often; read the keychain once
 
 export async function getToken(): Promise<string | null> {
-  if (tokenCache === undefined) tokenCache = await SecureStore.getItemAsync(TOKEN_KEY);
+  if (tokenCache === undefined) tokenCache = DEV_TOKEN ?? (await SecureStore.getItemAsync(TOKEN_KEY));
   return tokenCache;
 }
 

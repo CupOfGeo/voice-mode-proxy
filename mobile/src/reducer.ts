@@ -6,6 +6,7 @@
 import {
   MISMATCH_TEXT,
   protocolMismatch,
+  type HistoryItem,
   type PermissionRequest,
   type Project,
   type ProtocolMismatch,
@@ -23,7 +24,9 @@ export type Row =
   | { id: number; kind: "user" | "assistant"; text: string }
   | { id: number; kind: "speak"; speakKind: SpeakKind; text: string }
   | { id: number; kind: "tool"; text: string; detail?: PermissionDetail }
-  | { id: number; kind: "heard"; text: string };
+  | { id: number; kind: "heard"; text: string }
+  | { id: number; kind: "clip"; name: string; media: string; seconds: number }
+  | { id: number; kind: "image"; name: string; media: string };
 
 export interface State {
   conn: ConnState;
@@ -43,7 +46,11 @@ export interface State {
   /** Keep the mic open while a reply plays so you can talk over it. Off by default: the
    *  speaker leaks into the mic and reads as an interruption. */
   bargeIn: boolean;
+  /** Recognise speech on the phone instead of streaming the mic (prototype, #7). */
+  phoneStt: boolean;
   micOn: boolean;
+  /** The clip coming out of the speaker now (its media name), so its row can offer stop. */
+  playingClip: string | null;
 }
 
 export const initialState: State = {
@@ -59,7 +66,9 @@ export const initialState: State = {
   speech: false,
   voiceOn: true,
   bargeIn: false,
+  phoneStt: true, // used only where the phone supports it (iOS 26, iPhone 12 or newer)
   micOn: false,
+  playingClip: null,
 };
 
 /** Row without its id; distributes over the union so each variant keeps its own fields. */
@@ -91,6 +100,19 @@ export function answered(s: State, requestId: string, allow: boolean): Partial<S
   };
 }
 
+function historyRow(it: HistoryItem): Row {
+  switch (it.type) {
+    case "transcript":
+      return row({ kind: it.role, text: it.text });
+    case "speak":
+      return row({ kind: "speak", speakKind: it.kind, text: it.display ?? it.text });
+    case "clip":
+      return row({ kind: "clip", name: it.name, media: it.media, seconds: it.seconds });
+    case "image":
+      return row({ kind: "image", name: it.name, media: it.media });
+  }
+}
+
 export function reduce(s: State, msg: ServerMessage): Partial<State> {
   switch (msg.type) {
     case "hello": {
@@ -117,13 +139,7 @@ export function reduce(s: State, msg: ServerMessage): Partial<State> {
     case "status":
       return { conn: msg.state };
     case "history":
-      return {
-        rows: (msg.items ?? []).map((it) =>
-          it.type === "transcript"
-            ? row({ kind: it.role, text: it.text })
-            : row({ kind: "speak", speakKind: it.kind, text: it.text }),
-        ),
-      };
+      return { rows: (msg.items ?? []).map(historyRow) };
     case "transcript":
       return msg.replay ? {} : { rows: append(s.rows, row({ kind: msg.role, text: msg.text })) };
     case "tool":
@@ -136,7 +152,11 @@ export function reduce(s: State, msg: ServerMessage): Partial<State> {
             ),
           };
     case "speak":
-      return msg.replay ? {} : { rows: append(s.rows, row({ kind: "speak", speakKind: msg.kind, text: msg.text })) };
+      return msg.replay ? {} : { rows: append(s.rows, row({ kind: "speak", speakKind: msg.kind, text: msg.display ?? msg.text })) };
+    case "clip":
+      return msg.replay ? {} : { rows: append(s.rows, historyRow(msg)) };
+    case "image":
+      return { rows: append(s.rows, historyRow(msg)) };
     case "permission_request":
       return { pending: [...s.pending, msg] };
     case "permission_resolved":

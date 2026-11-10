@@ -3,7 +3,7 @@
 Each line is one event with a timestamp. Enough to reconstruct both the real
 conversation and the spoken one:
   user_text, sdk (raw SDK message), spoken, permission_request,
-  permission_response, client_connected, client_disconnected, error.
+  permission_response, client_connected, client_disconnected, error, clip, image.
 """
 
 from __future__ import annotations
@@ -79,13 +79,13 @@ def read_title(path: Path) -> str | None:
 
 
 def read_history(path: Path, limit: int = 300) -> list[dict]:
-    """The conversation so far as client events (transcript / speak), oldest first, for redrawing the page."""
+    """The conversation so far as client events (transcript / speak / clip / image), oldest first, for redrawing."""
     if not path.exists():
         return []
     items: list[dict] = []
     with path.open(encoding="utf-8") as fh:
         for line in fh:
-            if '"user_text"' not in line and '"spoken"' not in line:
+            if not any(f'"{e}"' in line for e in ("user_text", "spoken", "clip", "image")):
                 continue
             try:
                 ev = json.loads(line)
@@ -94,5 +94,10 @@ def read_history(path: Path, limit: int = 300) -> list[dict]:
             if ev.get("event") == "user_text":
                 items.append({"type": "transcript", "role": "user", "text": ev.get("text", "")})
             elif ev.get("event") == "spoken":
-                items.append({"type": "speak", "kind": ev.get("kind", "reply"), "text": ev.get("text", "")})
+                item = {"type": "speak", "kind": ev.get("kind", "reply"), "text": ev.get("text", "")}
+                if ev.get("display"):
+                    item["display"] = ev["display"]
+                items.append(item)
+            elif ev.get("event") in ("clip", "image"):
+                items.append({k: v for k, v in ev.items() if k not in ("ts", "event")} | {"type": ev["event"]})
     return items[-limit:]

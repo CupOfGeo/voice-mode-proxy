@@ -41,8 +41,12 @@ def test_say_without_a_session(monkeypatch):
     assert r.status_code == 409
 
 
-def test_piping_to_say_is_announced_as_reading():
-    assert spoken_tool("Bash", {"command": "head -n 5 BACKLOG.md | vmp say", "description": "x"}) == "Reading it out."
+def test_vmp_say_gets_no_special_announcement():
+    # The text itself is the cue; a grep or heredoc that only mentions vmp say must not promise reading (#18).
+    assert (
+        spoken_tool("Bash", {"command": "head -n 5 BACKLOG.md | vmp say", "description": "x"})
+        == "Running a command: x."
+    )
 
 
 def test_say_aloud_cleans_markdown_and_counts_as_spoken(tmp_path):
@@ -54,5 +58,12 @@ def test_say_aloud_cleans_markdown_and_counts_as_spoken(tmp_path):
     session = AgentSession(tmp_path, emit, tmp_path, max_spoken_chars=10)
     words = asyncio.run(session.say_aloud("# Backlog\n\n- first item that is long\n- second"))
     session.log.close()
-    assert events == [{"type": "speak", "kind": "reply", "text": "Backlog first item that is long second"}]
+    assert events == [
+        {
+            "type": "speak",
+            "kind": "reply",
+            "text": "Backlog first item that is long second",
+            "display": "# Backlog\n\n- first item that is long\n- second",
+        }
+    ]
     assert words == 7 and session._spoken_this_turn == 1  # not clipped to max_spoken_chars

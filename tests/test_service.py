@@ -38,23 +38,27 @@ def test_plist_keeps_an_explicit_config_path(tmp_path):
     assert d["EnvironmentVariables"]["VMP_CONFIG"] == "/elsewhere/config.toml"
 
 
-def test_restart_from_inside_the_job_detaches(monkeypatch, tmp_path):
-    # bootout would kill this process mid-restart, so it must hand off to a new session instead.
+def test_restart_always_detaches(monkeypatch, tmp_path):
+    # Stopping the server can kill whatever ran this, so it must hand off to a new session first.
     spawned = []
     monkeypatch.delenv("_VMP_DETACHED", raising=False)
-    monkeypatch.setattr(service, "LOG", tmp_path / "server.log")
-    monkeypatch.setattr(service, "_inside_job", lambda: True)
+    monkeypatch.setattr(service, "LOG", tmp_path / "logs" / "server.log")  # no logs/ yet, as on a fresh clone
     monkeypatch.setattr(service.subprocess, "Popen", lambda *a, **kw: spawned.append(kw))
-    monkeypatch.setattr(service, "_launchctl", lambda *a: (_ for _ in ()).throw(AssertionError("booted out in-job")))
+    monkeypatch.setattr(
+        service, "_launchctl", lambda *a: (_ for _ in ()).throw(AssertionError("booted out undetached"))
+    )
     assert service.restart() == 0
     assert spawned[0]["start_new_session"] and spawned[0]["env"]["_VMP_DETACHED"] == "1"
 
 
-def test_inside_job_follows_launchd_label(monkeypatch):
-    monkeypatch.setenv("XPC_SERVICE_NAME", service.LABEL)
-    assert service._inside_job()
-    monkeypatch.setenv("XPC_SERVICE_NAME", "0")  # what Terminal sets
-    assert not service._inside_job()
+def test_detached_restart_stops_and_starts(monkeypatch):
+    calls = []
+    monkeypatch.setenv("_VMP_DETACHED", "1")
+    monkeypatch.setattr(service, "loaded", lambda: True)
+    monkeypatch.setattr(service, "_bootout", lambda: calls.append("bootout"))
+    monkeypatch.setattr(service, "start", lambda: calls.append("start") or 0)
+    assert service.restart() == 0
+    assert calls == ["bootout", "start"]
 
 
 def test_plist_drops_the_per_run_say_token():

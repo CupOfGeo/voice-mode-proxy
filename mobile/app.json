@@ -2,7 +2,7 @@
   "expo": {
     "name": "Voice Mode Proxy",
     "slug": "voice-mode-proxy",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -12,7 +12,8 @@
       "supportsTablet": false,
       "bundleIdentifier": "net.mainbranch.voicemodeproxy",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSSpeechRecognitionUsageDescription": "Voice Mode Proxy can recognise your speech on this phone, so only text is sent to your Mac."
       },
       "appleTeamId": "4NU2GT2SCQ"
     },
@@ -52,14 +53,6 @@
             "microphone",
             "mediaPlayback"
           ]
-        }
-      ],
-      [
-        "expo-build-properties",
-        {
-          "ios": {
-            "enableSceneSupport": true
-          }
         }
       ],
       "expo-secure-store"

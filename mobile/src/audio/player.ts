@@ -1,15 +1,16 @@
 /**
  * Speech out. Ported from the "speech out" block of web/index.html.
  *
- * The server sends one PCM16 frame per sentence over the socket; each is turned into an
+ * The server sends one Ogg Opus frame per sentence over the socket; each is decoded to an
  * AudioBuffer and played in order through a single AudioContext. `playing` on/off is
  * reported to the server so it can gate barge-in. When the server has no voice loaded,
  * the phone's own voice (expo-speech) reads the text instead.
  */
 import { AudioContext, AudioManager, type AudioBuffer, type AudioBufferSourceNode } from "react-native-audio-api";
 import * as Speech from "expo-speech";
-import { parseAudioFrame } from "../protocol";
-import { clog, onOpen, send } from "../socket";
+import { mediaSource } from "../api";
+import { parseAudioFrame, type AudioFrameHeader } from "../protocol";
+import { clog, send } from "../socket";
 import { useStore } from "../store";
 import { SpeechQueue } from "./queue";
 
@@ -59,18 +60,33 @@ function audioContext(sampleRate: number): AudioContext {
   return ctx;
 }
 
+let quietSince = 0; // when speech last stopped coming out of the speaker
+
+/** Milliseconds since the speaker last played speech; 0 while it is playing. Queued but
+ *  not yet audible doesn't count. */
+export function msSinceSpeech(): number {
+  return reportedPlaying ? 0 : Date.now() - quietSince;
+}
+
 function setPlaying(on: boolean): void {
   if (reportedPlaying === on) return;
   reportedPlaying = on;
+  if (!on) quietSince = Date.now();
   clog(`playing ${on ? "on" : "off"} (mic ${on ? "held" : "open"})`);
   send({ type: "playing", on });
 }
+
+/** The last things said aloud (replies, tool lines, permission prompts), newest last, so
+ *  phone recognition can tell the speaker leaking into the mic from you. */
+export const recentlySaid: string[] = [];
 
 /** A speak or permission_request event arrived. With a tts id, wait for its frames;
  *  without one and without a server voice, read it locally. */
 export function hear(text: string, ttsId: number | undefined): void {
   const { voiceOn, serverTts } = useStore.getState();
   if (!voiceOn || !text) return;
+  recentlySaid.push(text);
+  recentlySaid.splice(0, recentlySaid.length - 12);
   if (ttsId != null) {
     q.expect(ttsId);
     clog(`tts #${ttsId} expected, ${text.length} chars`);
@@ -79,26 +95,80 @@ export function hear(text: string, ttsId: number | undefined): void {
   }
 }
 
+const clips = new Map<number, string>(); // tts id -> media name, for the row's play/stop button
+let replays = 0;
+
+/** A clip event arrived; its frames follow, on the same path as speech. */
+export function hearClip(media: string, ttsId: number | undefined): void {
+  if (!useStore.getState().voiceOn || ttsId == null) return;
+  clips.set(ttsId, media);
+  q.expect(ttsId);
+}
+
+/** Replay from a clip's row, cutting off whatever is playing. Negative ids can't collide with
+ *  the server's, and a tts_cancel for one is a no-op there. */
+export async function playClip(media: string): Promise<void> {
+  stopSpeaking("clip replay");
+  const id = -++replays;
+  clips.set(id, media);
+  q.expect(id);
+  useStore.setState({ playingClip: media });
+  try {
+    const { uri, headers } = await mediaSource(media);
+    const res = await fetch(uri, { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.arrayBuffer();
+    const header = { id, seq: 0, last: true, sample_rate: ctx?.sampleRate ?? 24000 };
+    const job = decoding.then(() => decodeFrame(header, payload));
+    decoding = job.catch(() => {}); // reported below; the next frame must still decode
+    await job;
+  } catch (e) {
+    clog(`clip ${media} failed: ${String(e)}`);
+    q.active.delete(id);
+    useStore.setState({ playingClip: null });
+    useStore.getState().note("Could not play that clip.");
+  }
+}
+
+/** Decodes run one after another so sentences reach the queue in the order they arrived. */
+let decoding: Promise<void> = Promise.resolve();
+
 export function onAudioFrame(buf: ArrayBuffer): void {
-  const { header, pcm } = parseAudioFrame(buf);
+  const { header, payload } = parseAudioFrame(buf);
   if (!useStore.getState().voiceOn) return;
+  decoding = decoding
+    .then(() => decodeFrame(header, payload))
+    .catch((e) => clog(`tts #${header.id} frame ${header.seq} failed: ${String(e)}`)); // one bad frame must not stall the rest
+}
+
+async function decodeFrame(header: AudioFrameHeader, payload: ArrayBuffer): Promise<void> {
+  if (!q.active.has(header.id)) {
+    clog(`tts #${header.id} frame ${header.seq} ignored (cancelled)`); // skip the decode too
+    return;
+  }
   const c = audioContext(header.sample_rate);
-  const ab = c.createBuffer(1, pcm.length, header.sample_rate);
-  const floats = new Float32Array(pcm.length);
-  for (let i = 0; i < pcm.length; i++) floats[i] = pcm[i] / 32768;
-  ab.copyToChannel(floats, 0);
+  const t0 = Date.now();
+  let ab: AudioBuffer;
+  try {
+    ab = await c.decodeAudioData(payload);
+  } catch (e) {
+    // A silent stand-in keeps the queue's order and its "last frame" bookkeeping intact.
+    clog(`tts #${header.id} frame ${header.seq} failed to decode: ${String(e)}`);
+    ab = c.createBuffer(1, 1, header.sample_rate);
+  }
   if (!q.push(header, ab)) {
     clog(`tts #${header.id} frame ${header.seq} ignored (cancelled)`);
     return;
   }
   clog(
-    `tts #${header.id} frame ${header.seq}${header.last ? " (last)" : ""} received, ${(pcm.length / header.sample_rate).toFixed(2)}s, ctx ${c.state} @${c.sampleRate}, queue ${q.queue.length}, source ${source ? "busy" : "idle"}`,
+    `tts #${header.id} frame ${header.seq}${header.last ? " (last)" : ""} received, ${payload.byteLength} bytes, ${ab.duration.toFixed(2)}s, decoded in ${Date.now() - t0}ms, ctx ${c.state} @${c.sampleRate}, queue ${q.queue.length}, source ${source ? "busy" : "idle"}`,
   );
   if (!source) playNext();
 }
 
 function playNext(): void {
   const item = q.next();
+  useStore.setState({ playingClip: (item && clips.get(item.id)) ?? null });
   if (!item) {
     source = null;
     clog(`queue empty, ${q.active.size} tts still active`);
@@ -188,9 +258,6 @@ export function stopSpeaking(reason: string): void {
     }
   }
   void Speech.stop();
+  useStore.setState({ playingClip: null });
   setPlaying(false);
 }
-
-// Audio still owed when the socket died never comes (the server streams only to live
-// sockets), and an id left waiting holds the mic for good. Start clean on every connect.
-onOpen(() => stopSpeaking("reconnect"));

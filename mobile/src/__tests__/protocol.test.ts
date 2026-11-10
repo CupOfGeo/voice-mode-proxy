@@ -1,29 +1,21 @@
 import { parseAudioFrame } from "../protocol";
 import { isPrivateHost, normalizeServerUrl, plainHttpProblem, websocketUrl } from "../urls";
 
-function frame(header: object, samples: number[]): ArrayBuffer {
+function frame(header: object, payload: number[]): ArrayBuffer {
   const h = new TextEncoder().encode(JSON.stringify(header));
-  const out = new Uint8Array(4 + h.length + samples.length * 2);
+  const out = new Uint8Array(4 + h.length + payload.length);
   new DataView(out.buffer).setUint32(0, h.length);
   out.set(h, 4);
-  const pcm = new Int16Array(samples);
-  out.set(new Uint8Array(pcm.buffer), 4 + h.length);
+  out.set(payload, 4 + h.length);
   return out.buffer;
 }
 
 describe("parseAudioFrame", () => {
-  it("reads the header and the samples", () => {
-    const f = parseAudioFrame(frame({ id: 7, seq: 2, last: true, sample_rate: 24000 }, [1, -2, 32767]));
-    expect(f.header).toEqual({ id: 7, seq: 2, last: true, sample_rate: 24000 });
-    expect(Array.from(f.pcm)).toEqual([1, -2, 32767]);
-  });
-
-  it("copes with an odd header length", () => {
-    // {"id":1,"seq":0,"last":false,"sample_rate":24000} is 49 bytes, so the payload starts at an odd offset
-    const header = { id: 1, seq: 0, last: false, sample_rate: 24000 };
-    expect(JSON.stringify(header).length % 2).toBe(1);
-    const f = parseAudioFrame(frame(header, [100, 200]));
-    expect(Array.from(f.pcm)).toEqual([100, 200]);
+  it("reads the header and hands back the encoded sentence", () => {
+    const header = { id: 7, seq: 2, last: true, sample_rate: 24000 };
+    const f = parseAudioFrame(frame(header, [0x4f, 0x67, 0x67, 0x53, 1, 2])); // "OggS..."
+    expect(f.header).toEqual(header);
+    expect(Array.from(new Uint8Array(f.payload))).toEqual([0x4f, 0x67, 0x67, 0x53, 1, 2]);
   });
 });
 

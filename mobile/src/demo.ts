@@ -17,7 +17,7 @@ const DEFAULTS: SettingsValues = {
   vad_silence_ms: 2000,
   vad_min_speech_ms: 500,
   vad_barge_in_ms: 1500,
-  voice_prompt: "You are being used through a voice interface. Keep replies to two or three short spoken sentences.",
+  voice_prompt: "I am walking and cannot see a screen. Keep replies to two or three short spoken sentences.",
 };
 
 const REPLIES = [

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+THINK = re.compile(r"<think>.*?</think>", re.S)
 
 
 def sentences(text: str) -> list[str]:
@@ -19,7 +20,7 @@ def sentences(text: str) -> list[str]:
 def speakable(text: str) -> str:
     """Make markdown safe to read aloud without changing what it says."""
     text = re.sub(r"```.*?```", " Code omitted. ", text, flags=re.S)
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    text = THINK.sub("", text)
     text = re.sub(r"^#{1,6}\s*", "", text, flags=re.M)  # headings
     text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", text, flags=re.M)  # bullets
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links

@@ -5,7 +5,7 @@
 
 /** The contract version this app speaks; the server sends its own in hello and /health.
  *  Older servers (2026-09-22 and before) send none, which counts as 0. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 4;
 
 /** The close code the server uses for a socket without a valid pairing token. */
 export const UNPAIRED_CLOSE = 4401;
@@ -121,12 +121,33 @@ export interface TranscriptEvent {
 export interface SpeakEvent {
   type: "speak";
   kind: SpeakKind;
+  /** What is read aloud. */
   text: string;
+  /** What the chat shows, when it differs from text (URLs, markdown, clipped length). */
+  display?: string;
   tts?: number;
   replay?: boolean;
 }
 
-export type HistoryItem = TranscriptEvent | SpeakEvent;
+/** An audio file from `vmp send`. Plays by itself: frames with this tts id are a second of
+ *  silence, then the clip. GET /media/<media> replays it. */
+export interface ClipEvent {
+  type: "clip";
+  name: string;
+  media: string;
+  seconds: number;
+  tts?: number;
+  replay?: boolean;
+}
+
+/** An image from `vmp send`; GET /media/<media>. */
+export interface ImageEvent {
+  type: "image";
+  name: string;
+  media: string;
+}
+
+export type HistoryItem = TranscriptEvent | SpeakEvent | ClipEvent | ImageEvent;
 
 export type ServerMessage =
   | {
@@ -154,6 +175,8 @@ export type ServerMessage =
       replay?: boolean;
     }
   | SpeakEvent
+  | ClipEvent
+  | ImageEvent
   | PermissionRequest
   | { type: "permission_resolved"; request_id: string; allow: boolean }
   | { type: "result"; [key: string]: unknown }
@@ -167,7 +190,8 @@ export type ServerMessage =
 // ------------------------------------------------------------------ binary audio frames
 
 /** One sentence of synthesised speech: a 4-byte big-endian header length, the JSON
- *  header, then mono PCM16 samples. `id` matches the `tts` field of the event it voices. */
+ *  header, then the sentence as a self-contained Ogg Opus file (#3). `id` matches the
+ *  `tts` field of the event it voices. */
 export interface AudioFrameHeader {
   id: number;
   seq: number;
@@ -177,16 +201,15 @@ export interface AudioFrameHeader {
 
 export interface AudioFrame {
   header: AudioFrameHeader;
-  /** Samples as Int16. A copy, because the payload offset in the frame is not always even. */
-  pcm: Int16Array;
+  /** The encoded sentence, copied out so the decoder gets a buffer of its own. */
+  payload: ArrayBuffer;
 }
 
 export function parseAudioFrame(buf: ArrayBuffer): AudioFrame {
   const view = new DataView(buf);
   const hlen = view.getUint32(0);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hlen))) as AudioFrameHeader;
-  const pcm = new Int16Array(buf.slice(4 + hlen));
-  return { header, pcm };
+  return { header, payload: buf.slice(4 + hlen) };
 }
 
 /** "old" when the server predates this app, "new" when it is ahead, null when they match. */

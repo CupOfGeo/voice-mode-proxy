@@ -133,6 +133,7 @@ This project is MIT. It stands on other people's work, under their terms:
 | [phonemizer](https://github.com/bootphon/phonemizer) and [espeak-ng](https://github.com/espeak-ng/espeak-ng) | text to phonemes, pulled in by kokoro-onnx (`espeakng-loader` bundles `libespeak-ng`) | GPL-3.0 |
 | [mlx-whisper](https://github.com/ml-explore/mlx-examples) (Apple) and the [Whisper](https://github.com/openai/whisper) weights (OpenAI) | speech recognition | MIT |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | deciding when you have stopped talking | MIT |
+| [soundfile](https://github.com/bastibe/python-soundfile) and [libsndfile](https://github.com/libsndfile/libsndfile) (bundles libopus and libogg) | compressing reply audio to Ogg Opus for the phone | BSD-3-Clause; libsndfile LGPL-2.1, dynamically linked |
 | onnxruntime, FastAPI, uvicorn, the Claude Agent SDK | the rest of the server | MIT |
 
 Nothing here is redistributed by this repository: `uv sync` and `install.sh` fetch each

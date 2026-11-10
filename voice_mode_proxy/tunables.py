@@ -32,7 +32,7 @@ class Tunables(BaseModel):
     vad_silence_ms: int = Field(ge=300, le=10_000)
     vad_min_speech_ms: int = Field(ge=0, le=5_000)
     vad_barge_in_ms: int = Field(ge=0, le=10_000)
-    voice_prompt: str = Field(min_length=1, max_length=8_000)
+    voice_prompt: str = Field(max_length=8_000)  # the user's notes; may be empty
 
 
 def _defaults() -> Tunables:

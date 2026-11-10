@@ -30,21 +30,27 @@ WebSocket protocol, JSON messages, at /ws
     {"type": "vad", "speech": true|false}                    the mic stream crossed into/out of speech
     {"type": "heard", "text": "...", "seconds": 2.3}         an utterance was transcribed and queued
     <binary frame>   4-byte big-endian header length, JSON header
-                     {"id", "seq", "last", "sample_rate"}, then mono PCM16 for one sentence.
+                     {"id", "seq", "last", "sample_rate"}, then one sentence
+                     as a self-contained Ogg Opus file (mono).
                      "id" matches the "tts" field of the speak/permission_request event it voices.
-    {"type": "hello", "protocol": 2, "session": {...}|null, "projects": [{"name","path"}], "pending": [...]}
+    {"type": "hello", "protocol": 4, "session": {...}|null, "projects": [{"name","path"}], "pending": [...]}
                      "protocol" is PROTOCOL below; bump it only for a breaking change (see PROTOCOL).
                      The app refuses a server whose number is missing or ahead of its own.
     {"type": "projects", "projects": [{"name","path"}]}      a rescan, after projects_reload
     {"type": "settings", "values": {...}, "defaults": {...}, "voices": [...]}   after hello and on change;
                      keys: speech_rate, kokoro_voice, vad_silence_ms, vad_min_speech_ms,
-                     vad_barge_in_ms, voice_prompt (see tunables.py for the ranges)
+                     vad_barge_in_ms, voice_prompt (see tunables.py for the ranges; voice_prompt is
+                     the user's notes, may be empty, sent after the fixed SYSTEM_PROMPT)
     {"type": "session", "session_id", "cwd", "project", "title", "resumed_from", "model", "busy", "permission_mode"}
     {"type": "history", "items": [transcript | speak events]}   the log so far; the page redraws from it
     {"type": "status", "state": "working"|"idle"}
     {"type": "transcript", "role": "user", "text"}                  for the screen, not spoken
     {"type": "tool", "name", "target", "spoken", "detail", "tts": 6}   activity, read aloud
     {"type": "speak", "kind": "edits"|"reply"|"error"|"system", "text", "tts": 7}   read this aloud
+                     optional "display": the original text for the chat when it differs from "text"
+    {"type": "clip", "name", "media", "seconds", "tts": 9}   an audio file from `vmp send`; plays by itself.
+                     Frames: a second of silence, then the clip, both with this id. GET /media/<media> replays it.
+    {"type": "image", "name", "media"}                       an image from `vmp send`; GET /media/<media>
     {"type": "permission_request", "request_id", "tool", "spoken", "detail", "tts": 8}
     {"type": "permission_resolved", "request_id", "allow"}
     {"type": "result", ...}  {"type": "turn_done"}  {"type": "error", "message"}  {"type": "pong"}
@@ -62,6 +68,8 @@ for {"token", "name"} and sets the cookie. An unpaired socket gets one
 GET / , /s/<id>, /health and POST /pair are open; /health omits "session" when unpaired.
 POST /say (plain-text body) speaks into the current session; it takes the per-run token in
 the X-VMP-Say-Token header, which only Claude's own shell gets (see `vmp say` in cli.py).
+POST /send?name=<file name> (the file as the body, same token) delivers an image or audio file.
+GET /media/<media> serves those files to paired devices.
 """
 
 from __future__ import annotations
@@ -75,9 +83,10 @@ import platform
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -92,12 +101,20 @@ from .pairing import COOKIE_NAME, UNPAIRED_MESSAGE, Device, PairingError, Pairin
 from .session_log import list_sessions, read_history
 from .speech import AudioPipeline, SpeechToText
 from .text import sentences
-from .tts import TextToSpeech, load_tts
+from .tts import CLIP_RATE, TextToSpeech, clip_opus, load_tts, ogg_opus
 from .tunables import TunableStore
 
 log = logging.getLogger("vmp")
 
-BUFFERED_TYPES = {"speak"}
+BUFFERED_TYPES = {"speak", "clip"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"}
+AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff", ".flac", ".ogg", ".opus", ".caf"}
+MAX_SEND_BYTES = 200 * 2**20
+# A clip travels as one frame and the phone holds it decoded in memory (about 6 MB a minute).
+MAX_CLIP_SECONDS = 10 * 60
+
+
+MEDIA_DIR = settings.logs_dir / "media"
 
 
 def _spoken_text(event: dict) -> str:
@@ -114,7 +131,7 @@ MAX_BACKLOG = 50
 # New optional fields and message types don't bump; both sides ignore what they don't know.
 # The app compares it against the version it speaks (mobile/src/protocol.ts) and says "server too old"
 # rather than misbehave. Missing (a server older than 2026-09-22) reads as 0.
-PROTOCOL = 2
+PROTOCOL = 4
 PERMISSION_MODES = {"auto", "default", "acceptEdits"}
 WEB_INDEX = ROOT / "web" / "index.html"
 
@@ -137,9 +154,11 @@ def resolve_project(path: str | None) -> Path | None:
     raise ValueError(f"{wanted} is not in the configured project list")
 
 
-def _next_chunk(it: Iterator[bytes]) -> bytes | None:
-    """next(it, None) with a concrete signature, so it type-checks through asyncio.to_thread."""
-    return next(it, None)
+def _next_frame(tts: TextToSpeech, it: Iterator[bytes]) -> bytes | None:
+    """The next sentence as Ogg Opus, or None when the reply is done. Runs in a thread:
+    synthesis and encoding both block."""
+    pcm = next(it, None)
+    return None if pcm is None else ogg_opus(pcm, tts.sample_rate)
 
 
 class Hub:
@@ -170,7 +189,7 @@ class Hub:
             log.info("unset %s so Claude Code uses the subscription login", ", ".join(removed))
         # Claude Code inherits this environment, so its shell can run `... | vmp say`.
         os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"
-        os.environ["VMP_SAY_URL"] = f"http://127.0.0.1:{settings.port}/say"
+        os.environ["VMP_SAY_URL"] = f"http://127.0.0.1:{settings.port}"
         os.environ["VMP_SAY_TOKEN"] = self.say_token
         if settings.stt_enabled:
             log.info("loading whisper %s", settings.whisper_model)
@@ -208,11 +227,14 @@ class Hub:
             self.recent_spoken.append(event.get("text", ""))
         if self.clients:
             spoken = _spoken_text(event) if self.tts else ""
-            if spoken:
+            clip = event.get("type") == "clip"
+            if spoken or clip:
                 event["tts"] = self._next_tts_id()
             await self._broadcast(event)
             if spoken:
                 self._start_tts(event["tts"], spoken)
+            elif clip:
+                self._start_job(event["tts"], self._clip_job(event["tts"], event["media"]))
         elif event.get("type") in BUFFERED_TYPES:
             self.backlog.append(event)
             del self.backlog[:-MAX_BACKLOG]
@@ -431,10 +453,31 @@ class Hub:
         return self._tts_seq
 
     def _start_tts(self, tts_id: int, text: str) -> None:
+        self._start_job(tts_id, self._tts_job(tts_id, text))
+
+    def _start_job(self, tts_id: int, job: Coroutine) -> None:
         self._tts_active.add(tts_id)
-        task = asyncio.create_task(self._tts_job(tts_id, text))
+        task = asyncio.create_task(job)
         self._tts_tasks.add(task)
         task.add_done_callback(self._tts_tasks.discard)
+
+    async def _clip_job(self, tts_id: int, media: str) -> None:
+        """A second of silence, then the clip, as speech frames: the lock queues it behind what
+        is being said, and tts_cancel stops it the same way."""
+        try:
+            async with self._tts_lock:
+                data = await asyncio.to_thread((MEDIA_DIR / media).read_bytes)
+                for seq, payload in enumerate((ogg_opus(bytes(2 * CLIP_RATE), CLIP_RATE), data)):
+                    if tts_id in self._tts_cancelled or not self.clients:
+                        log.info("clip #%d: stopped", tts_id)
+                        return
+                    header = json.dumps({"id": tts_id, "seq": seq, "last": seq == 1, "sample_rate": CLIP_RATE}).encode()
+                    await self._broadcast_bytes(len(header).to_bytes(4, "big") + header + payload)
+        except Exception:  # noqa: BLE001 - a missing file must not take the server down
+            log.exception("clip #%d failed", tts_id)
+        finally:
+            self._tts_active.discard(tts_id)
+            self._tts_cancelled.discard(tts_id)
 
     async def _tts_job(self, tts_id: int, text: str) -> None:
         """Synthesise sentence by sentence; each sentence is broadcast as soon as it exists."""
@@ -444,12 +487,12 @@ class Hub:
             async with self._tts_lock:  # one synthesis at a time keeps sentence order and the CPU sane
                 it = self.tts.synthesize(text)
                 seq = 0
-                pending = await asyncio.to_thread(_next_chunk, it)
+                pending = await asyncio.to_thread(_next_frame, self.tts, it)
                 while pending is not None:
                     if tts_id in self._tts_cancelled or not self.clients:
                         log.info("tts #%d: stopped after %d sentence(s)", tts_id, seq)
                         break
-                    nxt = await asyncio.to_thread(_next_chunk, it)
+                    nxt = await asyncio.to_thread(_next_frame, self.tts, it)
                     header = json.dumps(
                         {"id": tts_id, "seq": seq, "last": nxt is None, "sample_rate": self.tts.sample_rate}
                     ).encode()
@@ -640,6 +683,53 @@ async def say(request: Request) -> JSONResponse:
     # ponytail: no length cap; barge-in stops a long read, add a cap if `cat` of huge files bites
     words = await hub.session.say_aloud((await request.body()).decode(errors="replace"))
     return JSONResponse({"words": words})
+
+
+@app.post("/send")
+async def send(request: Request, name: str) -> JSONResponse:
+    if not secrets.compare_digest(request.headers.get("x-vmp-say-token", ""), hub.say_token):
+        return JSONResponse({"error": "bad or missing say token"}, status_code=401)
+    if hub.session is None:
+        return JSONResponse({"error": "no voice session is running"}, status_code=409)
+    name = Path(name).name
+    suffix = Path(name).suffix.lower()
+    if suffix not in IMAGE_SUFFIXES | AUDIO_SUFFIXES:
+        return JSONResponse({"error": f"can't send {suffix or 'that'}: only images and audio files"}, status_code=415)
+    body = await request.body()
+    if len(body) > MAX_SEND_BYTES:
+        return JSONResponse({"error": f"over the {MAX_SEND_BYTES // 2**20} MB limit"}, status_code=413)
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    stem = secrets.token_hex(16)  # the file's name on the server, and its URL
+    if suffix in IMAGE_SUFFIXES:
+        media = stem + suffix
+        (MEDIA_DIR / media).write_bytes(body)
+        await hub.session.send_image(name, media)
+        return JSONResponse({"kind": "image"})
+    try:
+        data, seconds = await asyncio.to_thread(clip_opus, body, suffix)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return JSONResponse({"error": f"could not read {name} as audio"}, status_code=422)
+    if seconds > MAX_CLIP_SECONDS:
+        return JSONResponse(
+            {"error": f"{seconds / 60:.0f} minutes is over the {MAX_CLIP_SECONDS // 60} minute limit; trim it first"},
+            status_code=413,
+        )
+    media = stem + ".ogg"
+    (MEDIA_DIR / media).write_bytes(data)
+    await hub.session.send_clip(name, media, round(seconds, 1))
+    return JSONResponse({"kind": "clip"})
+
+
+@app.get("/media/{media}", response_model=None)
+async def media_file(media: str, request: Request) -> FileResponse | JSONResponse:
+    """A file from `vmp send`, for paired devices. Names are random, and the route's single path
+    segment plus this check keep requests inside the folder."""
+    if _device(request) is None:
+        return JSONResponse({"error": UNPAIRED_MESSAGE}, status_code=401)
+    path = MEDIA_DIR / media
+    if path.parent != MEDIA_DIR or not path.is_file():
+        return JSONResponse({"error": "no such file"}, status_code=404)
+    return FileResponse(path)
 
 
 @app.websocket("/ws")

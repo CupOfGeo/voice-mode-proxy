@@ -26,6 +26,16 @@ function apply(s: State, ...msgs: Parameters<typeof reduce>[1][]): State {
 }
 
 describe("reduce", () => {
+  it("vmp send: clips and images become rows, live and from history; a replayed clip adds none", () => {
+    const clip = { type: "clip" as const, name: "a.mp3", media: "x.ogg", seconds: 3.2, tts: 9 };
+    const image = { type: "image" as const, name: "s.png", media: "y.png" };
+    const live = apply(initialState, clip, { ...clip, replay: true }, image);
+    expect(live.rows.map((r) => r.kind)).toEqual(["clip", "image"]);
+    expect(live.rows[0]).toMatchObject({ name: "a.mp3", media: "x.ogg", seconds: 3.2 });
+    const drawn = apply(initialState, { type: "history", items: [clip, image] });
+    expect(drawn.rows.map((r) => r.kind)).toEqual(["clip", "image"]);
+  });
+
   it("hello sets projects, session, server features and pending", () => {
     const s = apply(initialState, {
       type: "hello",
@@ -50,7 +60,7 @@ describe("reduce", () => {
     s = apply(initialState, hello); // a server from before the field existed
     expect(s.mismatch).toBe("old");
     expect(s.rows).toHaveLength(1);
-    expect(s.rows[0].text).toMatch(/too old/);
+    expect((s.rows[0] as { text: string }).text).toMatch(/too old/);
     s = apply(s, hello); // the same mismatch on reconnect is not repeated
     expect(s.rows).toHaveLength(1);
     s = apply(initialState, { ...hello, protocol: 99 });
@@ -95,7 +105,7 @@ describe("reduce", () => {
         { type: "speak", kind: "reply", text: "hello" },
       ],
     });
-    expect(s.rows.map((r) => r.text)).toEqual(["hi", "hello"]);
+    expect(s.rows.map((r) => (r as { text: string }).text)).toEqual(["hi", "hello"]);
     s = apply(s, { type: "tool", name: "Read", target: "a.py" }, { type: "heard", text: "yo", seconds: 1 });
     expect(s.rows.map((r) => r.kind)).toEqual(["user", "speak", "tool", "heard"]);
     expect(new Set(s.rows.map((r) => r.id)).size).toBe(4);

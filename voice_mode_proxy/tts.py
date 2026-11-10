@@ -1,4 +1,4 @@
-"""Speech out: one PCM16 chunk per sentence, from Kokoro.
+"""Speech out: one PCM16 chunk per sentence, from Kokoro; sent to the phone as Ogg Opus.
 
 The engine exposes two things: ``sample_rate`` and ``synthesize(text)`` yielding
 mono PCM16 bytes sentence by sentence, so the first sentence can play while the
@@ -10,15 +10,21 @@ Offline check, writes a WAV you can play:
 
 from __future__ import annotations
 
+import io
+import subprocess
 import sys
+import tempfile
 import time
 import wave
 from pathlib import Path
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 
 import numpy as np
+import soundfile as sf
 
 from .text import sentences
+
+CLIP_RATE = 24_000  # Kokoro's rate, so a clip never makes the phone rebuild its AudioContext
 
 
 class TextToSpeech(Protocol):
@@ -58,6 +64,43 @@ def _pcm16(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
 
 
+def ogg_opus(pcm: bytes, sample_rate: int) -> bytes:
+    """One sentence of mono PCM16 as a self-contained Ogg Opus file, about 12x smaller.
+    Opus only takes 8, 12, 16, 24 or 48 kHz; Kokoro's 24 kHz is one of them."""
+    out = io.BytesIO()
+    sf.write(out, np.frombuffer(pcm, dtype=np.int16), sample_rate, format="OGG", subtype="OPUS")
+    return out.getvalue()
+
+
+def clip_opus(audio: bytes, suffix: str) -> tuple[bytes, float]:
+    """An audio file's bytes as mono Ogg Opus at the rate speech uses, and its length in
+    seconds. afconvert ships with macOS and reads MP3, M4A, WAV, AIFF, FLAC and Ogg; it
+    raises CalledProcessError on anything else.
+
+    ponytail: 24 kHz mono loses stereo and top end, but voiceChat over AirPods can't carry
+    more (#4). A second rate would also rebuild the player's AudioContext mid-reply.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        src, wav = Path(tmp) / f"clip{suffix}", Path(tmp) / "out.wav"
+        src.write_bytes(audio)
+        cmd = ["afconvert", "-f", "WAVE", "-d", f"LEI16@{CLIP_RATE}", "-c", "1", str(src), str(wav)]
+        subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+        pcm, _ = sf.read(wav, dtype="int16")  # not wave: afconvert may write WAVE_FORMAT_EXTENSIBLE
+    return ogg_opus(pcm.tobytes(), CLIP_RATE), len(pcm) / CLIP_RATE
+
+
+def english_g2p(fallback: Callable[[str], str] | None = None):
+    """Kokoro's own phonemizer, misaki: spaCy grammar tags pick "red" for past-tense "read" and say
+    "$100" as "one hundred dollars", which espeak alone gets wrong (#21). ``fallback`` phonemizes
+    words misaki doesn't know (espeak via Kokoro's tokenizer).
+
+    ponytail: US English only, as before; British voices get US pronunciation.
+    """
+    from misaki import en  # lazy: spaCy
+
+    return en.G2P(trf=False, british=False, fallback=fallback and (lambda t: (fallback(t.text), 1)))
+
+
 class KokoroTTS:
     def __init__(self, model_dir: Path, voice: str = "af_heart", rate: float = 1.0):
         from kokoro_onnx import Kokoro  # lazy: onnxruntime + phonemizer
@@ -68,6 +111,7 @@ class KokoroTTS:
             raise FileNotFoundError(f"Kokoro files missing in {model_dir}: need kokoro-v1.0.onnx and voices-v1.0.bin")
         t = time.time()
         self._k = Kokoro(str(model), str(voices))
+        self._g2p = english_g2p(lambda word: self._k.tokenizer.phonemize(word, "en-us").strip())
         self.voices: list[str] = sorted(self._k.get_voices())
         self.voice = ""
         self.set_voice(voice)
@@ -84,7 +128,10 @@ class KokoroTTS:
 
     def synthesize(self, text: str) -> Iterator[bytes]:
         for sentence in split_sentences(text):
-            samples, sr = self._k.create(sentence, voice=self.voice, speed=self.rate, lang="en-us")
+            phonemes, _ = self._g2p(sentence)
+            if not phonemes.strip():  # only symbols; Kokoro raises on nothing to say
+                continue
+            samples, sr = self._k.create(phonemes, voice=self.voice, speed=self.rate, is_phonemes=True)
             self.sample_rate = int(sr)
             yield _pcm16(np.asarray(samples, dtype=np.float32))
 

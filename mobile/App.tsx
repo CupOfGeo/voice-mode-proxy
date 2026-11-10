@@ -5,10 +5,10 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import PermissionCard from "./src/components/PermissionCard";
 import RootNavigator from "./src/navigation/RootNavigator";
-import { configureAudioSession, onAudioFrame } from "./src/audio/player";
+import { configureAudioSession, onAudioFrame, stopSpeaking } from "./src/audio/player";
 import { installAudioSystemHandlers } from "./src/audio/recorder";
 import { getDemoMode, getServerUrl, getToken } from "./src/settings";
-import { setBinaryHandler, startSocket } from "./src/socket";
+import { onOpen, setBinaryHandler, startSocket } from "./src/socket";
 import { palette, theme } from "./src/theme";
 
 const navTheme = {
@@ -27,6 +27,11 @@ export default function App() {
   }, []);
   useEffect(() => {
     setBinaryHandler(onAudioFrame);
+    // Audio still owed when the socket died never comes (the server streams only to live
+    // sockets), and an id left waiting holds the mic for good. Start clean on every connect.
+    // Registered here, not in player.ts: socket -> store -> player -> socket is a cycle, and a
+    // top-level onOpen() in player runs before socket.ts has set up its hooks.
+    onOpen(() => stopSpeaking("reconnect"));
     configureAudioSession()
       .then(installAudioSystemHandlers)
       .catch((e) => console.warn("audio session", e));

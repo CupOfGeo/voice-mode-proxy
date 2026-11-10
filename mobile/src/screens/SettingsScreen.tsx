@@ -9,6 +9,8 @@ import React, { useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { Button, Divider, List, Menu, SegmentedButtons, Switch, Text } from "react-native-paper";
 import { useShallow } from "zustand/react/shallow";
+import { phoneSttAvailable } from "../audio/phoneStt";
+import { setPhoneStt } from "../audio/recorder";
 import ServerUrlForm from "../components/ServerUrlForm";
 import type { RootScreenProps } from "../navigation/types";
 import { MODE_LABEL } from "../permission";
@@ -75,7 +77,7 @@ function ToggleRow({ label, hint, value, onChange }: { label: string; hint: stri
 }
 
 export default function SettingsScreen({ navigation }: RootScreenProps<"Settings">) {
-  const { session, settings, serverStt, serverTts, voiceOn, bargeIn, setVoice, setBargeIn } = useStore(
+  const { session, settings, serverStt, serverTts, voiceOn, bargeIn, phoneStt, setVoice, setBargeIn } = useStore(
     useShallow((s) => ({
       session: s.session,
       settings: s.settings,
@@ -83,6 +85,7 @@ export default function SettingsScreen({ navigation }: RootScreenProps<"Settings
       serverTts: s.serverTts,
       voiceOn: s.voiceOn,
       bargeIn: s.bargeIn,
+      phoneStt: s.phoneStt,
       setVoice: s.setVoice,
       setBargeIn: s.setBargeIn,
     })),
@@ -140,6 +143,14 @@ export default function SettingsScreen({ navigation }: RootScreenProps<"Settings
         value={bargeIn}
         onChange={setBargeIn}
       />
+      {phoneSttAvailable() && (
+        <ToggleRow
+          label="Recognise on the phone (test)"
+          hint="Apple's on-device recognition instead of sending your voice to the Mac. Only text is sent. No barge-in."
+          value={phoneStt}
+          onChange={(on) => void setPhoneStt(on)}
+        />
+      )}
 
       <Divider style={styles.divider} />
       <List.Subheader style={styles.subheader}>Speech</List.Subheader>
@@ -156,7 +167,7 @@ export default function SettingsScreen({ navigation }: RootScreenProps<"Settings
             onCommit={(x) => change({ speech_rate: round2(x) })}
           />
           <Button mode="outlined" icon="text-box-edit-outline" onPress={() => navigation.navigate("Prompt")}>
-            Edit voice prompt
+            Edit your notes for Claude
           </Button>
           <List.Accordion
             title="Advanced"

@@ -10,6 +10,7 @@ vmp pair          print a one-time pairing code for the app or the web page
 vmp devices       list paired devices
 vmp revoke NAME   forget a paired device; takes effect without a restart
 cmd | vmp say     speak stdin to the phone; only works from Claude's shell inside a voice session
+vmp send FILE     deliver an image or audio file to the phone; same restriction
 """
 
 from __future__ import annotations
@@ -19,7 +20,9 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -36,6 +39,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("devices", help="list paired devices")
     sub.add_parser("revoke", help="forget a paired device").add_argument("name")
     sub.add_parser("say", help="speak stdin in the current voice session (for Claude's shell)")
+    sub.add_parser("send", help="deliver an image or audio file to the current voice session").add_argument("file")
     args = ap.parse_args(argv)
 
     if args.cmd is None:
@@ -53,6 +57,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "say":
         sys.exit(say(sys.stdin.read()))
+    if args.cmd == "send":
+        sys.exit(send(args.file))
 
     from .pairing import PairingStore, banner
 
@@ -76,25 +82,51 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
 
 
-def say(text: str) -> int:
-    """POST text to the server that started this shell's Claude; print only the word count,
-    so the text never lands in Claude's context."""
-    url, token = os.environ.get("VMP_SAY_URL"), os.environ.get("VMP_SAY_TOKEN")
-    if not url or not token:
-        print("vmp say only works from Claude's shell inside a voice session.", file=sys.stderr)
-        return 1
+def _post(cmd: str, path: str, body: bytes, timeout: float) -> dict | None:
+    """POST to the server that started this shell's Claude. Says what went wrong and returns
+    None on failure."""
+    base, token = os.environ.get("VMP_SAY_URL"), os.environ.get("VMP_SAY_TOKEN")
+    if not base or not token:
+        print(f"vmp {cmd} only works from Claude's shell inside a voice session.", file=sys.stderr)
+        return None
     req = urllib.request.Request(
-        url, data=text.encode(), headers={"X-VMP-Say-Token": token, "Content-Type": "text/plain"}
+        base + path, data=body, headers={"X-VMP-Say-Token": token, "Content-Type": "application/octet-stream"}
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            print(f"spoke {json.load(resp)['words']} words")
-            return 0
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.load(resp)
     except urllib.error.HTTPError as e:
-        print(f"vmp say failed: {json.load(e).get('error', e.reason)}", file=sys.stderr)
+        try:
+            reason = json.load(e)["error"]
+        except (ValueError, KeyError):  # a crash on the server answers in plain text
+            reason = e.reason
+        print(f"vmp {cmd} failed: {reason}", file=sys.stderr)
     except OSError as e:
-        print(f"vmp say could not reach the server: {e}", file=sys.stderr)
-    return 1
+        print(f"vmp {cmd} could not reach the server: {e}", file=sys.stderr)
+    return None
+
+
+def say(text: str) -> int:
+    """Speak text; print only the word count, so the text never lands in Claude's context."""
+    r = _post("say", "/say", text.encode(), timeout=10)
+    if r is None:
+        return 1
+    print(f"spoke {r['words']} words")
+    return 0
+
+
+def send(file: str) -> int:
+    """Deliver an image or audio file to the current session."""
+    path = Path(file).expanduser()
+    if not path.is_file():
+        print(f"vmp send: no such file: {file}", file=sys.stderr)
+        return 1
+    query = urllib.parse.urlencode({"name": path.name})
+    r = _post("send", f"/send?{query}", path.read_bytes(), timeout=180)  # a long clip takes a while to convert
+    if r is None:
+        return 1
+    print(f"sent {r['kind']} {path.name}")
+    return 0
 
 
 if __name__ == "__main__":

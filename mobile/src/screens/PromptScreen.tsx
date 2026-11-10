@@ -1,6 +1,6 @@
 /**
- * The voice prompt, the text appended to Claude Code's own system prompt that tells it to
- * write for the ear. Saving stores it on the server for every later session; the SDK sets
+ * Your notes for Claude: added after the server's built-in voice instructions (which ship with
+ * updates and are not editable here). Saving stores them on the server for every later session; the SDK sets
  * the system prompt once per connect, so "save and restart" resumes the current session
  * in place to pick it up without losing the conversation.
  */
@@ -35,14 +35,15 @@ export default function PromptScreen({ navigation }: RootScreenProps<"Prompt">) 
     return ok;
   };
   const saveAndRestart = () => {
-    if (save() && send({ type: "session_restart" })) navigation.popToTop();
+    if ((!dirty || save()) && send({ type: "session_restart" })) navigation.popToTop();
   };
 
   return (
     <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       <Text style={styles.hint}>
-        Added to Claude Code&apos;s own system prompt for every voice session. Saved text applies to new sessions;
-        restarting resumes the current one with the new prompt and keeps the conversation.
+        Your own rules for Claude, such as how long replies should be or how you use the app. They are added after
+        the built-in voice instructions, which come with server updates. Leave it empty to use only those. Saved notes
+        apply to new sessions; restarting resumes the current one with them and keeps the conversation.
       </Text>
       <TextInput
         mode="outlined"
@@ -50,7 +51,7 @@ export default function PromptScreen({ navigation }: RootScreenProps<"Prompt">) 
         value={text}
         onChangeText={setDraft}
         editable={saved !== undefined}
-        placeholder={saved === undefined ? "Connect to the server to load the prompt." : undefined}
+        placeholder={saved === undefined ? "Connect to the server to load your notes." : undefined}
         autoCapitalize="sentences"
         style={styles.input}
         contentStyle={styles.inputText}
@@ -59,16 +60,16 @@ export default function PromptScreen({ navigation }: RootScreenProps<"Prompt">) 
         <Button mode="text" onPress={() => fallback !== undefined && setDraft(fallback)} disabled={isDefault || fallback === undefined}>
           Reset to default
         </Button>
-        <Button mode="outlined" onPress={save} disabled={!dirty || !clean}>
+        <Button mode="outlined" onPress={save} disabled={!dirty}>
           Save
         </Button>
       </View>
-      <Button mode="contained" onPress={saveAndRestart} disabled={!clean || !canRestart}>
-        {dirty ? "Save and restart session" : "Restart session with this prompt"}
+      <Button mode="contained" onPress={saveAndRestart} disabled={!canRestart}>
+        {dirty ? "Save and restart session" : "Restart session with these notes"}
       </Button>
       {!canRestart && (
         <Text style={styles.hint}>
-          {session ? "Wait for Claude to finish before restarting." : "No session to restart; the prompt will be used by the next one."}
+          {session ? "Wait for Claude to finish before restarting." : "No session to restart; the notes will be used by the next one."}
         </Text>
       )}
     </ScrollView>

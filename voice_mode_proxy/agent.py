@@ -36,7 +36,7 @@ from claude_agent_sdk import (
 
 from .records import to_record
 from .session_log import SessionLog, read_title
-from .text import sentences, speakable
+from .text import THINK, sentences, speakable
 
 Emit = Callable[[dict], Awaitable[None]]
 
@@ -55,23 +55,40 @@ User: {prompt}
 Assistant: {reply}
 """
 
-# Appended to Claude Code's own system prompt: Claude writes its final reply to be read aloud.
-VOICE_PROMPT = """\
-You are being used through a voice interface. The user is speaking to you from a phone, \
-often while walking, and cannot see a screen. Your final reply of each turn is read aloud \
-by text-to-speech, so write it to be spoken:
-- Two or three short sentences in plain conversational English. Four at most.
-- No markdown, headings, bullet lists, tables or code blocks. No file paths or line numbers; \
-say file names as plain words, like "the models file".
-- Lead with what you did or found. Then say clearly if anything failed, was skipped, or needs \
-the user's decision, and what you need from them.
-- Do not narrate intermediate steps. A few words before a tool call is fine.
+# Always appended to Claude Code's own system prompt: facts about this harness. Ships with updates
+# and is not a phone setting, so new rules reach everyone.
+SYSTEM_PROMPT = """\
+You are being used through a voice interface. Your final reply of each turn is read aloud by \
+text-to-speech and also shown in a chat on the user's phone, so write it to be spoken:
+- No markdown, headings, bullet lists, tables or code blocks.
+- When the user wants a link, write the full URL as is, starting with https://, never spelled \
+out in words. The chat shows it as a tappable link.
 - If the full answer is genuinely long, give the short spoken version and say the details are \
 in the session transcript.
 - To read a file or command output aloud, pipe exactly the part the user asked for into \
 `vmp say` (for example `head -n 20 notes.md | vmp say`, or `jq -r` for plain JSON values). \
 It is spoken for you; do not repeat it, just say a few words at most afterwards.
+- To send the user an existing image or audio file, run `vmp send <file>`. Audio plays by itself, \
+so say nothing more about it. After an image, say one short line such as "sent you a screenshot of \
+the login page" so they know to look.
 """
+
+# The user's own notes, added after SYSTEM_PROMPT. This is the default for the phone's prompt
+# setting (voice_prompt), so people who use it differently can rewrite or clear it.
+VOICE_PROMPT = """\
+The user is speaking to you from a phone, often while walking, and cannot see a screen.
+- Two or three short sentences in plain conversational English. Four at most.
+- No file paths or line numbers; say file names as plain words, like "the models file".
+- Lead with what you did or found. Then say clearly if anything failed, was skipped, or needs \
+the user's decision, and what you need from them.
+- Do not narrate intermediate steps. A few words before a tool call is fine.
+"""
+
+
+def full_prompt(notes: str) -> str:
+    """The text appended to Claude Code's system prompt: the harness facts, then the user's notes."""
+    notes = notes.strip()
+    return f"{SYSTEM_PROMPT}\n{notes}\n" if notes else SYSTEM_PROMPT
 
 
 def as_permission_mode(mode: str) -> PermissionMode:
@@ -136,8 +153,6 @@ def spoken_tool(tool: str, inp: dict) -> str:
     """
     name = Path(inp.get("file_path") or inp.get("notebook_path") or "").name
     if tool == "Bash":
-        if "vmp say" in inp.get("command", ""):
-            return "Reading it out."
         desc = inp.get("description")
         return f"Running a command: {desc}." if desc else "Running a shell command."
     if tool == "Write":
@@ -244,7 +259,7 @@ class AgentSession:
             cwd=self.cwd,
             # Claude Code's own prompt (needed for CLAUDE.md) plus the voice instructions. The SDK
             # sets this once per connect, so a changed prompt needs a session restart (resume).
-            system_prompt={"type": "preset", "preset": "claude_code", "append": self.voice_prompt},
+            system_prompt={"type": "preset", "preset": "claude_code", "append": full_prompt(self.voice_prompt)},
             setting_sources=None,  # user + project + local, same as the CLI
             permission_mode=as_permission_mode(self.permission_mode),
             can_use_tool=self._can_use_tool,
@@ -345,7 +360,8 @@ class AgentSession:
             await self._close_turn(error)
         else:
             self.log.write("error", message=error)
-            await self._say("error", f"Claude Code hit an error. {speakable(error)[:300]}")
+            msg = f"Claude Code hit an error. {error}"
+            await self._say("error", msg, speakable(msg)[:330])
 
     async def _close_turn(self, error: str | None) -> None:
         if error:
@@ -407,7 +423,7 @@ class AgentSession:
                     spoken = clip_spoken(speakable(block.text), self.max_spoken_chars)
                     if spoken:
                         self._spoken_this_turn += 1
-                        await self._say("reply", spoken)
+                        await self._say("reply", block.text, spoken)
                 elif isinstance(block, ToolUseBlock):
                     await self.emit(
                         {
@@ -431,17 +447,17 @@ class AgentSession:
 
     async def _speak_outcome(self, records: list[dict], error: str | None, asked: bool) -> None:
         if error:
-            await self._say("error", f"Claude Code hit an error. {speakable(error)[:300]}")
+            msg = f"Claude Code hit an error. {error}"
+            await self._say("error", msg, speakable(msg)[:330])
             return
         result = next((r for r in records if r.get("type") == "ResultMessage"), None)
         if result and result.get("is_error"):
-            await self._say(
-                "error", "Claude Code stopped with an error. " + speakable(str(result.get("result") or ""))[:300]
-            )
+            msg = f"Claude Code stopped with an error. {result.get('result') or ''}"
+            await self._say("error", msg, speakable(msg)[:335])
             return
 
         # Claude's final reply was already spoken by _relay as its last text block (it writes
-        # for speech per VOICE_PROMPT).
+        # for speech per SYSTEM_PROMPT).
         if asked and not self._spoken_this_turn:  # a turn Claude started itself may stay quiet
             await self._say("reply", "Done, but Claude Code did not say anything.")
 
@@ -450,12 +466,29 @@ class AgentSession:
         spoken = speakable(text)
         if spoken:
             self._spoken_this_turn += 1
-            await self._say("reply", spoken)
+            await self._say("reply", text, spoken)
         return len(spoken.split())
 
-    async def _say(self, kind: str, text: str) -> None:
-        self.log.write("spoken", kind=kind, text=text)
-        await self.emit({"type": "speak", "kind": kind, "text": text})
+    async def send_clip(self, name: str, media: str, seconds: float) -> None:
+        """Announce an audio file from `vmp send` by name, then hand it to the hub to play."""
+        self._spoken_this_turn += 1
+        await self._say("reply", f"Playing {Path(name).stem.replace('-', ' ')}.")
+        self.log.write("clip", name=name, media=media, seconds=seconds)
+        await self.emit({"type": "clip", "name": name, "media": media, "seconds": seconds})
+
+    async def send_image(self, name: str, media: str) -> None:
+        """Show an image from `vmp send`. Silent: Claude says the line that tells you to look."""
+        self.log.write("image", name=name, media=media)
+        await self.emit({"type": "image", "name": name, "media": media})
+
+    async def _say(self, kind: str, text: str, spoken: str | None = None) -> None:
+        """Show text in the chat and read spoken (default speakable(text)) aloud. The event's "text"
+        is what is spoken; "display" is the chat's version when they differ (URLs, markdown, clipping)."""
+        text = THINK.sub("", text).strip()
+        spoken = speakable(text) if spoken is None else spoken
+        extra = {"display": text} if text != spoken else {}
+        self.log.write("spoken", kind=kind, text=spoken, **extra)
+        await self.emit({"type": "speak", "kind": kind, "text": spoken, **extra})
 
     # ------------------------------------------------------------------ permissions
 

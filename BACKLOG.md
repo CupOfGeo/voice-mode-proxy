@@ -25,3 +25,10 @@ No order. Each becomes a step with a done condition when picked up.
    Drops were invisible; c34ce5a added a buzz for them and a bell for speech that goes through.
    - Left: why outdoor audio arrives broken (wind, `voiceChat` processing, or the input). A/B on a
      walk: phone mic vs AirPods, `voiceChat` on vs off; clips save to `logs/audio/`.
+
+3. **Send image and audio files to the chat.** Forgejo #5. `vmp send <file>` from Claude's shell, with the
+   same per-run token as `vmp say`. It only delivers existing files; no screenshot taking.
+   - Audio: converted with afconvert to 24 kHz mono Ogg Opus and played on the speech path, after
+     "Playing <name>" and a second of silence. 10 minutes at most, 200 MB upload.
+   - Images: kept in `logs/media/`, fetched by paired devices from `GET /media/<file>`.
+   - Open: a music-quality path for clips. Clips sound like a call until #4 is solved.

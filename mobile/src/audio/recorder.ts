@@ -9,6 +9,7 @@
 import { AudioManager, AudioRecorder } from "react-native-audio-api";
 import { clog, onOpen, send, sendBinary } from "../socket";
 import { useStore } from "../store";
+import { phoneSttAvailable, startPhoneStt, stopPhoneStt } from "./phoneStt";
 import { configureAudioSession, isPlaying, reactivateAudioSession, stopSpeaking } from "./player";
 
 const SAMPLE_RATE = 16000;
@@ -16,6 +17,8 @@ const FRAME_SAMPLES = SAMPLE_RATE / 10; // 100 ms
 
 let recorder: AudioRecorder | null = null;
 let on = false;
+let onPhone = false; // this mic-on is recognising on the phone (#7), not streaming
+let starting = false; // a phone start can wait on a model download; don't start twice
 let lastFrame = 0;
 let silenceCheck: ReturnType<typeof setInterval> | null = null;
 
@@ -51,6 +54,21 @@ export async function micOn(): Promise<void> {
     return;
   }
   await configureAudioSession();
+  if (useStore.getState().phoneStt && phoneSttAvailable()) {
+    if (starting) return;
+    starting = true;
+    const err = await startPhoneStt(() => void micOff()).finally(() => (starting = false));
+    if (err) {
+      clog(`phone stt failed: ${err}`);
+      note(`Phone recognition failed: ${err}`);
+      return;
+    }
+    on = onPhone = true;
+    useStore.getState().setMic(true);
+    clogInput("mic on (phone recognition)");
+    note("Listening, recognising on the phone.");
+    return;
+  }
   // stop() releases the native recorder, so every mic-on gets a fresh one.
   recorder?.clearOnAudioReady();
   recorder = new AudioRecorder();
@@ -97,15 +115,28 @@ export async function micOff(): Promise<void> {
   if (silenceCheck) clearInterval(silenceCheck);
   silenceCheck = null;
   useStore.getState().setMic(false);
-  try {
-    await recorder?.stop();
-  } catch (e) {
-    clog(`mic stop failed: ${e}`);
+  if (onPhone) {
+    onPhone = false;
+    await stopPhoneStt();
+  } else {
+    try {
+      await recorder?.stop();
+    } catch (e) {
+      clog(`mic stop failed: ${e}`);
+    }
+    recorder?.clearOnAudioReady();
+    recorder = null;
+    send({ type: "audio_stop" });
   }
-  recorder?.clearOnAudioReady();
-  recorder = null;
-  send({ type: "audio_stop" });
   clog("mic off");
+}
+
+/** Switch where speech is recognised; a live mic restarts in the new mode. */
+export async function setPhoneStt(phoneStt: boolean): Promise<void> {
+  const wasOn = on;
+  if (wasOn) await micOff();
+  useStore.getState().setPhoneStt(phoneStt);
+  if (wasOn) await micOn();
 }
 
 export function toggleMic(): void {
@@ -114,7 +145,7 @@ export function toggleMic(): void {
 
 // The server forgets the mic pipeline when the socket drops; announce it again on reconnect.
 onOpen(() => {
-  if (on) send({ type: "audio_start", sample_rate: SAMPLE_RATE });
+  if (on && !onPhone) send({ type: "audio_start", sample_rate: SAMPLE_RATE });
 });
 
 /**
@@ -148,6 +179,10 @@ async function restartMicAfterSystemEvent(why: string): Promise<void> {
     await reactivateAudioSession();
     if (!on) return;
     on = false; // micOn() is a no-op while on; drop the dead recorder and start a fresh one
+    if (onPhone) {
+      onPhone = false;
+      await stopPhoneStt(false); // keep a half-said sentence for after the restart
+    }
     recorder?.clearOnAudioReady();
     recorder = null;
     await micOn();
